@@ -1,0 +1,88 @@
+"""atomforge's numbers against mattersim's own, computed outside atomforge by
+mattersim_values.py, for both checkpoints. Also checks the pinned hashes
+against the files mattersim downloaded by name.
+
+    uv run pytest --atomforge-runtime tests/test_values.py
+"""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from atomforge_core.property import Property
+from atomforge_core.resources.resource_models import ExecutionResources
+from atomforge_core.structure import StructureData
+
+from atomforge_mattersim import MatterSim
+from atomforge_mattersim.definitions import CHECKPOINTS
+
+VALUES = json.loads((Path(__file__).parent / "mattersim_values.json").read_text())
+
+# float32, and mattersim's default graph construction (through PyG, in
+# float32) against the plugin's direct one: what remains is float32 rounding,
+# measured at about 3e-7 eV/atom, 3e-6 eV/Å and 3e-8 eV/Å³.
+F32 = {"energy_per_atom": 1e-5, "forces": 1e-4, "stress": 1e-6}
+# The same route in float64 (dtype="float64", direct_graph=True): the same
+# arithmetic, so only differences in summation order between machines remain.
+F64 = {"energy_per_atom": 1e-10, "forces": 1e-9, "stress": 1e-10}
+
+
+def cpu(precision: str) -> ExecutionResources:
+    return ExecutionResources(accelerator="cpu", precision=precision, strict=True)
+
+
+def single_point(backend, spec: MatterSim, name: str, precision: str):
+    from atomforge_builtins.task.single_point import SinglePoint
+
+    structure = StructureData(**VALUES["structures"][name])
+    properties = {Property.ENERGY, Property.FORCES}
+    if all(structure.pbc):
+        properties.add(Property.STRESS)
+    task = SinglePoint(structure=structure, properties=frozenset(properties))
+    return backend.execute(task, model=spec, exec_resources=cpu(precision))
+
+
+def voigt(stress) -> list[float]:
+    s = np.asarray(stress)
+    return [s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]]
+
+
+def assert_close(result, expected, tolerances):
+    n_atoms = len(result.forces)
+    deviation = abs(result.energy - expected["energy"]) / n_atoms
+    assert deviation <= tolerances["energy_per_atom"]
+    np.testing.assert_allclose(
+        np.asarray(result.forces), expected["forces"], rtol=0, atol=tolerances["forces"]
+    )
+    if "stress" in expected:
+        np.testing.assert_allclose(
+            voigt(result.stress), expected["stress"], rtol=0, atol=tolerances["stress"]
+        )
+
+
+def test_pins_match_the_checkpoints_mattersim_downloads():
+    assert set(VALUES["checkpoints"]) == set(CHECKPOINTS)
+    for name, checkpoint in CHECKPOINTS.items():
+        assert VALUES["checkpoints"][name]["sha256"] == checkpoint.sha256
+
+
+@pytest.mark.atomforge_runtime
+@pytest.mark.parametrize("structure", list(VALUES["structures"]))
+@pytest.mark.parametrize("model", list(CHECKPOINTS))
+def test_f32_matches_mattersims_default_calculator(atomforge_backend, model, structure):
+    expected = VALUES["checkpoints"][model]["default"][structure]
+    result = single_point(atomforge_backend, MatterSim(model=model), structure, "f32")
+    assert_close(result, expected, F32)
+
+
+@pytest.mark.atomforge_runtime
+@pytest.mark.parametrize("structure", list(VALUES["structures"]))
+@pytest.mark.parametrize("model", list(CHECKPOINTS))
+def test_f64_matches_mattersim_in_float64(atomforge_backend, model, structure):
+    values = VALUES["checkpoints"][model]
+    result = single_point(atomforge_backend, MatterSim(model=model), structure, "f64")
+    assert_close(result, values["float64"][structure], F64)
+    # And the absolute energy of mattersim's default calculator, at float32
+    # tolerances.
+    assert_close(result, values["default"][structure], F32)

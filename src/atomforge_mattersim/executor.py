@@ -1,85 +1,125 @@
+from contextlib import contextmanager
+from pathlib import Path
+
 from atomforge_core.model.executor import ModelExecutor
 from atomforge_core.model.result import ModelResult
 from atomforge_core.property import Property
 from atomforge_core.resources.resource_models import ResolvedResources
 from atomforge_core.structure import StructureData
+from atomforge_core.structure_support import UnsupportedStructureError
 
-from atomforge_mattersim.resources import torch_device, torch_dtype
-from atomforge_mattersim.spec import TorchLJ
+from atomforge_mattersim.cache import fetch_checkpoint
+from atomforge_mattersim.definitions import CHECKPOINTS
+from atomforge_mattersim.resources import calculator_dtype, torch_device
+from atomforge_mattersim.spec import MatterSim
+
+# ase's names for the properties, for Calculator.calculate.
+_ASE_NAMES = {
+    Property.ENERGY: "energy",
+    Property.FORCES: "forces",
+    Property.STRESS: "stress",
+}
 
 
-class TorchLJExecutor(ModelExecutor[TorchLJ]):
-    """Runs the model. Constructed once per worker and reused for many structures.
+class MatterSimExecutor(ModelExecutor[MatterSim]):
+    """Loads the checkpoint (downloaded and checked against its pinned hash,
+    or the local weights, whose hash atomforge has checked) into mattersim's
+    Potential and evaluates it with MatterSimCalculator."""
 
-    This is the only module that imports the model's dependencies, and it does so
-    inside methods: the host imports this module to check the manifest, but torch
-    exists only in the worker environment.
-
-    Do expensive setup (loading weights, compiling) in __init__, not in compute().
-    """
-
-    def __init__(self, spec: TorchLJ, resolved_resources: ResolvedResources) -> None:
+    def __init__(self, spec: MatterSim, resolved_resources: ResolvedResources) -> None:
         super().__init__(spec, resolved_resources)
         import torch
+        from mattersim.forcefield.potential import MatterSimCalculator, Potential
 
         self._torch = torch
-        self.device = torch.device(torch_device(resolved_resources))
-        self.dtype = getattr(torch, torch_dtype(resolved_resources))
-        self.epsilon, self.sigma = self._parameters(spec)
+        device = torch_device(resolved_resources)
+        # The optimizer, scheduler and EMA state in the checkpoint are for
+        # training; inference uses the model's own parameters either way.
+        potential = Potential.from_checkpoint(
+            load_path=str(self._checkpoint(spec)),
+            device=device,
+            load_training_state=False,
+        )
+        self._max_z = int(potential.model.model_args["max_z"])
+        # direct_graph builds the graph from tensors in the calculator's dtype.
+        # mattersim's default path builds it in float32 and casts afterwards,
+        # so a float64 model would see positions rounded to float32 (about
+        # 3e-8 eV/atom of noise under a translation, measured).
+        self._calc = MatterSimCalculator(
+            potential=potential,
+            device=device,
+            dtype=calculator_dtype(resolved_resources),
+            direct_graph=True,
+        )
 
     @staticmethod
-    def _parameters(spec: TorchLJ) -> tuple[float, float]:
-        """The model's parameters: from the local weights when the spec has
-        them, from the spec otherwise. atomforge has checked the weights'
-        hash before the executor is made. A real model would load its
-        checkpoint format here (for example torch.load of a state dict into
-        the architecture that the spec's variant fields select)."""
-        if spec.weights is None:
-            return spec.epsilon, spec.sigma
-        import json
+    def _checkpoint(spec: MatterSim) -> Path:
+        if spec.weights is not None:
+            return spec.weights.path
+        checkpoint = CHECKPOINTS[spec.model]
+        return fetch_checkpoint(checkpoint.url, checkpoint.sha256)
 
-        parameters = json.loads(spec.weights.path.read_text())
-        return float(parameters["epsilon"]), float(parameters["sigma"])
+    @contextmanager
+    def _model_state(self):
+        # Loading sets torch.backends.cuda.matmul.allow_tf32 = False
+        # (Potential.__init__), the same state as the float32 matmul
+        # precision "highest": strict float32. Set it around each compute so
+        # that other sessions in the worker do not change it under this one.
+        torch = self._torch
+        matmul = torch.get_float32_matmul_precision()
+        torch.set_float32_matmul_precision("highest")
+        try:
+            yield
+        finally:
+            torch.set_float32_matmul_precision(matmul)
 
     def compute(
         self, structure: StructureData, properties: frozenset[Property]
     ) -> ModelResult:
-        torch = self._torch
+        import numpy as np
+        from ase import Atoms
 
-        if any(structure.pbc):
-            # A real model would handle periodic systems (and could then declare
-            # Property.STRESS, computed from the derivative with respect to strain).
-            raise NotImplementedError("torch-lj supports only non-periodic systems.")
+        want_stress = Property.STRESS in properties
+        if want_stress and not all(structure.pbc):
+            raise ValueError(
+                "stress needs a structure periodic in all three directions"
+            )
+        if any(structure.pbc) and abs(np.linalg.det(np.asarray(structure.cell))) < 1e-8:
+            # mattersim's neighbour search fails with a NaN otherwise.
+            raise ValueError(
+                "mattersim needs a cell of nonzero volume for a structure "
+                "with a periodic direction"
+            )
+        if self.spec.weights is not None and max(structure.numbers) > self._max_z:
+            raise UnsupportedStructureError(
+                f"the local checkpoint embeds atomic numbers up to {self._max_z}"
+            )
 
-        want_forces = Property.FORCES in properties
-        positions = torch.tensor(
-            structure.positions,
-            dtype=self.dtype,
-            device=self.device,
-            requires_grad=want_forces,
-        )
+        atoms = Atoms(**structure.to_ase_dict())
+        calc = self._calc
+        # Stress costs a derivative with respect to strain; skip it when not
+        # requested (the energy and forces are the same either way).
+        calc.compute_stress = want_stress
+        names = [_ASE_NAMES[p] for p in properties if p in _ASE_NAMES]
+        with self._model_state():
+            calc.reset()
+            calc.calculate(atoms, properties=names)
+        results = calc.results
 
-        energy = self._energy(positions)
-
-        forces = None
-        if want_forces:
-            import numpy as np
-
-            (gradient,) = torch.autograd.grad(energy, positions)
-            # ModelResult holds a float64 numpy array whatever dtype the model
-            # ran in. astype copies, so the result does not share memory with
-            # torch.
-            forces = (-gradient).detach().cpu().numpy().astype(np.float64)
-
-        return ModelResult(
-            energy=float(energy.detach().cpu()),
-            forces=forces,
-        )
-
-    def _energy(self, positions):
-        torch = self._torch
-        n = positions.shape[0]
-        i, j = torch.triu_indices(n, n, offset=1, device=self.device)
-        r = torch.linalg.vector_norm(positions[i] - positions[j], dim=-1)
-        sr6 = (self.sigma / r) ** 6
-        return (4.0 * self.epsilon * (sr6**2 - sr6)).sum()
+        energy = forces = stress = None
+        if Property.ENERGY in properties:
+            energy = float(results["energy"])
+        if Property.FORCES in properties:
+            forces = np.array(results["forces"], dtype=np.float64)
+        if want_stress:
+            # ase's Voigt order: xx, yy, zz, yz, xz, xy, in eV/Å³.
+            s = results["stress"]
+            stress = np.array(
+                [
+                    [s[0], s[5], s[4]],
+                    [s[5], s[1], s[3]],
+                    [s[4], s[3], s[2]],
+                ],
+                dtype=np.float64,
+            )
+        return ModelResult(energy=energy, forces=forces, stress=stress)

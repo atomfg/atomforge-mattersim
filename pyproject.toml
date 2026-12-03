@@ -1,24 +1,26 @@
 [project]
 name = "atomforge-mattersim"
 version = "0.1.0"
-description = "Template for an atomforge model plugin: a Lennard-Jones potential in PyTorch."
+description = "atomforge model plugin for the MatterSim v1 interatomic potentials."
 readme = "README.md"
 requires-python = ">=3.12"
-# Host-side dependencies only. The model's own dependencies (here torch) are NOT
-# listed here. They belong in the environment factory (environment.py) and are
-# installed only in the isolated worker environment.
+# Host-side dependencies only. mattersim, torch and the rest are in the
+# environment factory (environment.py), installed only in the worker.
 dependencies = [
     "atomforge-core>=0.1.0a1",
 ]
 
 # One entry point per model. The target must be a ModelManifest.
 [project.entry-points.'atomforge.model']
-torch_lj = "atomforge_mattersim.manifest:torch_lj_manifest"
+mattersim = "atomforge_mattersim.manifest:mattersim_manifest"
 
 [dependency-groups]
 dev = [
     "atomforge-testing[runtime,regression]>=0.1.0a1",
     "pytest>=9.0.3",
+    # The cache's lock, for the host-side cache tests and the local weights
+    # factory (the worker has it through torch).
+    "filelock>=3.16",
 ]
 
 [build-system]

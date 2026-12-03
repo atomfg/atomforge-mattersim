@@ -1,56 +1,49 @@
-"""The atomforge-testing contracts: check that the plugin is wired the way atomforge
-expects. Add one test class per model in the plugin.
+"""The atomforge-testing contracts for the mattersim-v1 kind.
 
     uv run pytest                            # wiring
     uv run pytest --atomforge-environment    # + the model environment resolves
     uv run pytest --atomforge-runtime        # + runs the model
 
-The runtime run also compares the model's results with the references in
-tests/test_contracts/; a missing one is recorded on the first run.
+The runtime contracts run both published checkpoints (MatterSim-v1.0.0-1M,
+18 MB, and MatterSim-v1.0.0-5M, 91 MB), at f32 and f64 on the CPU.
 """
 
-import json
+import shutil
 from pathlib import Path
 
 from atomforge_core.model.weights import LocalWeights
 from atomforge_core.resources.resource_models import ExecutionResources
-from atomforge_testing import ModelManifestCase, ModelPluginContract, structures
+from atomforge_testing import ModelManifestCase, ModelPluginContract
 
-from atomforge_mattersim.manifest import torch_lj_manifest
+from atomforge_mattersim.cache import fetch_checkpoint
+from atomforge_mattersim.definitions import CHECKPOINTS
+from atomforge_mattersim.manifest import mattersim_manifest
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 
-def torch_lj_spec_factory(model_cls):
-    # One representative, valid spec for the contracts to use. sigma puts the
-    # shortest pair of the ethanol physics structure (the O-H bond) near the
-    # minimum, so forces and curvature are of the size real models give.
-    return model_cls(epsilon=1.0, sigma=0.8)
+def mattersim_spec(model_cls):
+    return model_cls(model="MatterSim-v1.0.0-1M")
 
 
-def torch_lj_local_weights(spec, directory: Path) -> LocalWeights:
-    # Writes the variant's own parameters as local weights, for the contract
-    # that checks they give the same results as the spec itself. A real plugin
-    # writes its checkpoint format (this runs in the test process, so the
-    # provider package may be needed in the test dependencies), for example
-    # by saving the pretrained model it downloads.
-    path = directory / "torch-lj.json"
-    path.write_text(json.dumps({"epsilon": spec.epsilon, "sigma": spec.sigma}))
+def mattersim_local_weights(spec, directory: Path) -> LocalWeights:
+    # The variant's own published checkpoint, from the plugin's cache (urllib
+    # and filelock only, so it runs in the test process).
+    checkpoint = CHECKPOINTS[spec.model]
+    path = directory / checkpoint.file_name
+    shutil.copyfile(fetch_checkpoint(checkpoint.url, checkpoint.sha256), path)
     return LocalWeights(path)
 
 
-class TestTorchLJ(ModelPluginContract):
+class TestMatterSim(ModelPluginContract):
     manifest_case = ModelManifestCase(
-        manifest=torch_lj_manifest,
-        entry_point_name="torch_lj",
+        manifest=mattersim_manifest,
+        entry_point_name="mattersim",
         entry_point_package="atomforge-mattersim",
         pyproject_path=PYPROJECT,
-        expected_entry_point_target="atomforge_mattersim.manifest:torch_lj_manifest",
-        model_spec_factory=torch_lj_spec_factory,
-        runtime_structure=structures.small_molecule(),
+        expected_entry_point_target="atomforge_mattersim.manifest:mattersim_manifest",
+        model_spec_factory=mattersim_spec,
         runtime_exec_resources=ExecutionResources(accelerator="cpu", precision="f32"),
-        # The model accepts only non-periodic structures, so the physics
-        # checks run on the molecule alone.
-        physics_structures={"molecule": structures.ethanol()},
-        local_weights_factory=torch_lj_local_weights,
+        variants=tuple(CHECKPOINTS),
+        local_weights_factory=mattersim_local_weights,
     )

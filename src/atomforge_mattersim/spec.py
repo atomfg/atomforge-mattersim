@@ -1,56 +1,56 @@
 from typing import Annotated, Literal
+from warnings import warn
 
-from pydantic import Field
-
-from atomforge_core.model.spec import ModelSpec, Setting
+from atomforge_core.model.spec import ModelSpec, Variant
 from atomforge_core.model.weights import LocalWeights
+from pydantic import Field, model_validator
 
 from atomforge_mattersim.definitions import model_kind
 
+CheckpointName = Literal["MatterSim-v1.0.0-1M", "MatterSim-v1.0.0-5M"]
 
-class TorchLJ(ModelSpec):
-    """User-facing settings of the model.
 
-    A spec is a frozen pydantic model that is serialized and sent to the worker.
-    Keep it free of heavy imports: it is constructed on the host.
+class MatterSim(ModelSpec):
+    """A MatterSim v1 model: a published checkpoint, or a local one."""
 
-    Every field has a role, given with Annotated:
-
-    - Variant: chooses the trained parameters (a checkpoint). Its type must be
-      enumerable (Literal, bool, or their unions with None), so that
-      TorchLJ.variants() can list every trained model. Lennard-Jones has no
-      trained parameters, so this spec has no variant field and one variant,
-      "default". A model with checkpoints would declare, for example:
-
-          model: Annotated[Literal["small", "large"], Variant] = "small"
-
-      Where a variant field has no effect for some values of another, bring it
-      to None in a mode="before" validator, so each trained model is one
-      variant.
-    - Setting: everything else the executor uses, even when it changes the
-      numbers (precision modes, dispersion corrections, parameters as here).
-    - kind and environment_profile are reserved and take no marker.
-    """
-
-    # The profiles offered by the environment factory. "tested" must be the default.
     environment_profile: Literal["tested", "latest"] = "tested"
-    kind: Literal["torch-lj"] = model_kind
+    kind: Literal["mattersim-v1"] = model_kind
 
-    epsilon: Annotated[float, Setting] = Field(
-        default=1.0, gt=0, description="Well depth in eV."
+    model: Annotated[CheckpointName | None, Variant] = Field(
+        default="MatterSim-v1.0.0-1M",
+        description=(
+            "The published checkpoint, by its MatterSim name. The default is "
+            "mattersim's own default, the 1M model; the 5M model is the more "
+            "accurate one. None with local weights, whose checkpoint holds "
+            "the whole model."
+        ),
     )
-    sigma: Annotated[float, Setting] = Field(
-        default=1.0, gt=0, description="Zero crossing in Angstrom."
-    )
-    # Parameters from a local file, for example a model fine-tuned with the
-    # provider's own package. Recognised by its type, so it takes no marker;
-    # declaring it is how the plugin says it can load local parameters. When
-    # set, the file's parameters replace epsilon and sigma. Leave it out if the
-    # model cannot load local parameters.
     weights: LocalWeights | None = Field(
         default=None,
         description=(
-            "Parameters from a local JSON file with keys 'epsilon' and 'sigma', "
-            "replacing the spec's own."
+            "A local MatterSim checkpoint (.pth, as written by mattersim's "
+            "Potential.save, e.g. after fine-tuning). It replaces the "
+            "published checkpoint."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def canonical_model(cls, data):
+        """A local checkpoint holds the architecture and the parameters, so
+        ``model`` has no effect with local weights: bring it to None, so that
+        the spec has one canonical form."""
+        if isinstance(data, dict) and data.get("weights") is not None:
+            if data.get("model") is not None:
+                warn(
+                    f"model={data['model']!r} is ignored: the local weights "
+                    "hold the whole model."
+                )
+            data = {**data, "model": None}
+        return data
+
+    @model_validator(mode="after")
+    def check_model_or_weights(self):
+        if self.model is None and self.weights is None:
+            raise ValueError("Give a model, or local weights.")
+        return self

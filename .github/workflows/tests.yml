@@ -27,7 +27,10 @@ jobs:
     uses: atomfg/atomforge/.github/workflows/plugin-tests.yml@main
     with:
       atomforge-ref: ${{ inputs.atomforge-ref || 'main' }}
-      # Where the model downloads its weights, kept between runs. Add the
-      # model's cache folders here, e.g.
-      # cache-paths: |
-      #   ~/.cache/<model>
+      # Where the plugin caches the checkpoints it downloads.
+      cache-paths: |
+        ~/.atomforge/cache/mattersim
+      # The CPU torch index mirrors tqdm only up to 4.66.5, and mattersim
+      # (through torch-sim-atomistic) needs >=4.67: take each package at its
+      # best version across the indexes. torch still resolves to 2.15.0+cpu.
+      index-strategy: unsafe-best-match
