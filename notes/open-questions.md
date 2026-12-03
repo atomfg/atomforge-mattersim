@@ -12,10 +12,9 @@
   numerical instability on MPS. Whether the contracts pass on MPS at f32 has
   not been measured; if they do, the warning may concern something the
   contracts do not see (long MD runs, say).
-- **Default variant.** The spec defaults to `MatterSim-v1.0.0-1M`, as
-  mattersim does. Matbench Discovery evaluates the 5M model. Whether the
-  atomforge default should follow the library or the more accurate model is
-  a maintainer decision.
+- **Default variant (settled).** The spec defaults to `MatterSim-v1.0.0-1M`,
+  as mattersim does, although Matbench Discovery evaluates the 5M model. The
+  maintainer kept the library's default (2026-12-03).
 - **mattersim's other speed options** (`compile=True` for `torch.compile`,
   AOTInductor-compiled models via `mattersim.forcefield.aoti_compile`,
   `batch_converter`) are not exposed. They would be Settings, decided with a
