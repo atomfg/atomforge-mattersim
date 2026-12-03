@@ -11,12 +11,18 @@ mattersim_values.json. Two calculators per checkpoint:
   graph built through PyG), what a user of mattersim gets;
 - "float64": dtype="float64" with direct_graph=True, the plugin's f64 route.
 
+"Cu111-thin" is a slab with an open z boundary in a cell short enough that
+treating z as periodic changes the result; that energy is recorded as well.
+
 Run with the tested pins, outside the plugin's environment:
 
     uv run --isolated --no-project --python 3.12 \
         --with mattersim==1.2.5 --with torch==2.15.0 \
         --with numpy==2.5.4 --with ase==3.30.0 \
-        python tests/mattersim_values.py
+        python tests/mattersim_values.py [--only NAME ...]
+
+"Cu111-thin" was added with --only Cu111-thin, which leaves the existing
+entries of the file as they are.
 """
 
 import hashlib
@@ -48,7 +54,33 @@ def structures() -> dict[str, Atoms]:
     slab = fcc111("Cu", (2, 2, 3), vacuum=6.0)
     slab.pbc = [True, True, False]
     slab.positions += rng.normal(0, 0.05, slab.positions.shape)
-    return {"Si-rattled": si, "MgO-rattled": mgo, "H2O": water, "Cu111-slab": slab}
+    return {
+        "Si-rattled": si,
+        "MgO-rattled": mgo,
+        "H2O": water,
+        "Cu111-slab": slab,
+        "Cu111-thin": thin_slab(),
+    }
+
+
+def thin_slab() -> Atoms:
+    """Cu(111), 3 layers (4.2 Å thick), periodic in x and y only, in a cell
+    only 7 Å high: across the open z boundary the atoms are 2.8 Å from their
+    images, inside the 5 Å cutoff, so treating z as periodic would change the
+    numbers (by 0.12 eV/atom for the 1M model)."""
+    thin = fcc111("Cu", (2, 2, 3), vacuum=None, periodic=False)
+    thin.positions[:, 2] += 0.5
+    thin.cell[2] = [0.0, 0.0, 7.0]
+    thin.pbc = [True, True, False]
+    rng = np.random.default_rng(11)
+    thin.positions += rng.normal(0, 0.05, thin.positions.shape)
+    return thin
+
+
+def periodic_z(atoms: Atoms) -> Atoms:
+    atoms = atoms.copy()
+    atoms.pbc = True
+    return atoms
 
 
 def evaluate(calc, atoms_by_name):
@@ -66,11 +98,13 @@ def evaluate(calc, atoms_by_name):
     return out
 
 
-def main() -> None:
-    warnings.simplefilter("ignore")
+def compute(names: list[str]) -> dict:
+    """The values of the named structures, in the layout of the JSON file."""
     from mattersim.forcefield.potential import MatterSimCalculator
 
-    atoms_by_name = structures()
+    atoms_by_name = {
+        name: atoms for name, atoms in structures().items() if name in names
+    }
     result = {
         "versions": {p: version(p) for p in ("mattersim", "torch", "numpy", "ase")},
         "structures": {
@@ -92,12 +126,60 @@ def main() -> None:
         )
         # mattersim stores e.g. MatterSim-v1.0.0-1M as mattersim-v1.0.0-1M.pth.
         downloaded = DOWNLOADS / (name.replace("MatterSim", "mattersim") + ".pth")
-        result["checkpoints"][name] = {
+        entry = {
             "sha256": hashlib.sha256(downloaded.read_bytes()).hexdigest(),
             "default": evaluate(default, atoms_by_name),
             "float64": evaluate(double, atoms_by_name),
         }
-    (HERE / "mattersim_values.json").write_text(json.dumps(result, indent=1))
+        if "Cu111-thin" in atoms_by_name:
+            # The thin slab with z periodic, which test_values.py uses to
+            # check that the slab distinguishes open from periodic z.
+            entry["Cu111-thin-periodic-z"] = evaluate(
+                default, {"Cu111-thin": periodic_z(atoms_by_name["Cu111-thin"])}
+            )["Cu111-thin"]["energy"]
+        result["checkpoints"][name] = entry
+    return result
+
+
+def merge(existing: dict, added: dict) -> dict:
+    """``existing`` with the structures of ``added`` appended. Refuses other
+    versions or checkpoints, so that every entry of the file comes from the
+    same pins."""
+    if added["versions"] != existing["versions"]:
+        raise SystemExit(f"versions {added['versions']} != {existing['versions']}")
+    merged = json.loads(json.dumps(existing))
+    merged["structures"].update(added["structures"])
+    for name, entry in added["checkpoints"].items():
+        target = merged["checkpoints"][name]
+        if entry["sha256"] != target["sha256"]:
+            raise SystemExit(f"{name}: another checkpoint than the file's")
+        for mode in ("default", "float64"):
+            target[mode].update(entry[mode])
+        if "Cu111-thin-periodic-z" in entry:
+            target["Cu111-thin-periodic-z"] = entry["Cu111-thin-periodic-z"]
+    return merged
+
+
+def main() -> None:
+    """Without arguments, computes every structure and rewrites the file.
+    With ``--only NAME ...``, computes those structures and adds them to the
+    existing file, leaving its other entries as they are. (mattersim's
+    float32 forces and stress vary between processes by about 1e-6, so a
+    full rewrite shifts the existing float32 values slightly.)"""
+    warnings.simplefilter("ignore")
+    path = HERE / "mattersim_values.json"
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--only"]:
+        names = arguments[1:]
+        unknown = set(names) - set(structures())
+        if not names or unknown:
+            raise SystemExit(f"name structures of {list(structures())}")
+        result = merge(json.loads(path.read_text()), compute(names))
+    elif arguments:
+        raise SystemExit("usage: mattersim_values.py [--only NAME ...]")
+    else:
+        result = compute(list(structures()))
+    path.write_text(json.dumps(result, indent=1))
 
 
 if __name__ == "__main__":

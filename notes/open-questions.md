@@ -21,18 +21,19 @@
   performance measurement.
 - **torchaudio.** mattersim requires torchaudio, whose newest release (2.11.1)
   resolves next to torch 2.15. The plugin never imports it.
-- **Mixed-boundary value structure (pending).** The Cu(111) slab in
+- **Mixed-boundary value structure (settled).** The Cu(111) slab in
   `mattersim_values.py` has more vacuum than the 5 Å cutoff, so it cannot
-  tell an open z boundary from a periodic one. A thin slab (3 layers in a
+  tell an open z boundary from a periodic one. "Cu111-thin" (3 layers in a
   7 Å cell, pbc [T, T, F]) separates them by 0.12 eV/atom (1M) and
-  0.15 eV/atom (5M). Regenerating `mattersim_values.json` with it did not
-  reproduce the existing float32 values of mattersim's default calculator
-  exactly: energies and all float64 values were identical, but float32
-  forces differed by up to 1.9e-6 eV/Å and stress by up to 5e-8 eV/Å³
-  between the two runs (separate processes; within one process 20 repeated
-  calls are bit-identical). Both are far inside the test tolerances. The
-  values file was left unchanged until the maintainer decides between
-  appending the new structure to the existing values and regenerating all.
+  0.15 eV/atom (5M); `test_values.py` checks both that and atomforge's
+  values on it. It was added with `mattersim_values.py --only Cu111-thin`,
+  which leaves the existing entries of `mattersim_values.json` byte-identical,
+  because a full regeneration does not reproduce them exactly: mattersim's
+  float32 forces and stress vary from run to run (separate processes) by up
+  to about 2e-6 eV/Å and 5e-8 eV/Å³, while 20 repeated calls within one
+  process are bit-identical and energies and all float64 values were
+  identical. A full regeneration therefore shifts the float32 values, well
+  inside the test tolerances (1e-4 eV/Å, 1e-6 eV/Å³).
 - **latest at runtime.** atomforge-testing runs the runtime contracts with
   the `tested` profile only, so the `latest` route (mattersim's own download
   by name, unpinned) is resolved but not executed by the tests.

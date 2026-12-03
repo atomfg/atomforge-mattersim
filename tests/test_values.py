@@ -110,3 +110,17 @@ def test_each_precision_computes_in_its_dtype(atomforge_backend, model):
     assert float32_representable(f32.forces)
     assert not float32_representable([f64.energy])
     assert not float32_representable(f64.forces)
+
+
+@pytest.mark.parametrize("model", list(CHECKPOINTS))
+def test_thin_slab_distinguishes_open_from_periodic_z(model):
+    """Cu111-thin is periodic in x and y only, in a cell short enough that
+    its atoms are within the cutoff of their images across z: a z treated as
+    periodic would give other numbers, far outside the value tolerances, so
+    the value tests check that the open boundary is kept open."""
+    values = VALUES["checkpoints"][model]
+    assert VALUES["structures"]["Cu111-thin"]["pbc"] == [True, True, False]
+    n_atoms = len(values["default"]["Cu111-thin"]["forces"])
+    open_z = values["default"]["Cu111-thin"]["energy"]
+    periodic_z = values["Cu111-thin-periodic-z"]
+    assert abs(open_z - periodic_z) / n_atoms > 1000 * F32["energy_per_atom"]
