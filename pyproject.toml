@@ -1,0 +1,41 @@
+[project]
+name = "atomforge-mattersim"
+version = "0.1.0"
+description = "Template for an atomforge model plugin: a Lennard-Jones potential in PyTorch."
+readme = "README.md"
+requires-python = ">=3.12"
+# Host-side dependencies only. The model's own dependencies (here torch) are NOT
+# listed here. They belong in the environment factory (environment.py) and are
+# installed only in the isolated worker environment.
+dependencies = [
+    "atomforge-core>=0.1.0a1",
+]
+
+# One entry point per model. The target must be a ModelManifest.
+[project.entry-points.'atomforge.model']
+torch_lj = "atomforge_mattersim.manifest:torch_lj_manifest"
+
+[dependency-groups]
+dev = [
+    "atomforge-testing[runtime,regression]>=0.1.0a1",
+    "pytest>=9.0.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Fail on deprecation warnings, so that use of a deprecated atomforge API shows up
+# while the old API still works. Relax this if a third-party dependency warns.
+filterwarnings = ["error::DeprecationWarning"]
+
+# Where atomforge comes from.
+# The atomforge checkout of the atomfg workspace, two levels up.
+[tool.uv.sources]
+atomforge = { path = "../../atomforge", editable = true }
+atomforge_core = { path = "../../atomforge/packages/atomforge-core", editable = true }
+atomforge_runtime = { path = "../../atomforge/packages/atomforge-runtime", editable = true }
+atomforge_builtins = { path = "../../atomforge/packages/atomforge-builtins", editable = true }
+atomforge_testing = { path = "../../atomforge/packages/atomforge-testing", editable = true }
