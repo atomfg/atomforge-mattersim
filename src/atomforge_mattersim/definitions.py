@@ -17,7 +17,8 @@ class Checkpoint:
     """A checkpoint in the ``pretrained_models`` folder of the MatterSim
     repository. ``url`` points at a fixed commit, not at ``main`` (where
     mattersim's own download goes), and ``sha256`` is the hash of that file,
-    recorded when the plugin was written."""
+    recorded when the plugin was written. The tested profile loads this
+    file."""
 
     file_name: str
     url: str
@@ -33,6 +34,14 @@ REPOSITORY_COMMIT = "5cc5ea92534d7141939225a84fd098ee56083458"
 _RAW = (
     "https://raw.githubusercontent.com/microsoft/mattersim/"
     f"{REPOSITORY_COMMIT}/pretrained_models"
+)
+
+# Where mattersim itself downloads a checkpoint given by name (the latest
+# profile), from the repository's main branch. mattersim creates the folder on
+# every load, even of a file elsewhere.
+MATTERSIM_DOWNLOAD_DIR = "~/.local/mattersim/pretrained_models"
+MAIN_URL = (
+    "https://raw.githubusercontent.com/microsoft/mattersim/main/pretrained_models"
 )
 
 # The two checkpoints that mattersim 1.2.5 knows by name. Parameter counts
@@ -115,17 +124,26 @@ MatterSimMetadata = ModelMetadata(
 def mattersim_variant_info(spec) -> VariantInfo:
     """Declared facts about each variant. Local weights (``model=None``) are
     the user's own checkpoint, about which nothing is known in advance; their
-    element limit is checked by the executor after loading."""
+    element limit is checked by the executor after loading. The tested
+    profile loads the pinned file; the latest profile loads the newest file
+    from the main branch, through mattersim's own download, unverified."""
     if spec.model is None:
         return VariantInfo(description="A local MatterSim checkpoint (.pth).")
     checkpoint = CHECKPOINTS[spec.model]
+    if spec.environment_profile == "latest":
+        source = (
+            f"{MAIN_URL}/{checkpoint.file_name} (newest file, unpinned; "
+            "downloaded by mattersim)"
+        )
+    else:
+        source = f"{checkpoint.url} (sha256 {checkpoint.sha256})"
     return VariantInfo(
         description=f"{spec.model}, M3GNet architecture.",
         training_data=(
             f"MatterSim training set ({checkpoint.training_structures} structures)",
         ),
         level_of_theory="PBE",
-        checkpoint=checkpoint.url,
+        checkpoint=source,
         parameters=checkpoint.parameters,
         elements=ELEMENTS,
     )

@@ -9,7 +9,8 @@ from atomforge_core.structure import StructureData
 from atomforge_core.structure_support import UnsupportedStructureError
 
 from atomforge_mattersim.cache import fetch_checkpoint
-from atomforge_mattersim.definitions import CHECKPOINTS
+from atomforge_mattersim.checkpoint import check_state_dict_keys
+from atomforge_mattersim.definitions import CHECKPOINTS, MATTERSIM_DOWNLOAD_DIR
 from atomforge_mattersim.resources import calculator_dtype, torch_device
 from atomforge_mattersim.spec import MatterSim
 
@@ -22,9 +23,11 @@ _ASE_NAMES = {
 
 
 class MatterSimExecutor(ModelExecutor[MatterSim]):
-    """Loads the checkpoint (downloaded and checked against its pinned hash,
-    or the local weights, whose hash atomforge has checked) into mattersim's
-    Potential and evaluates it with MatterSimCalculator."""
+    """Loads the checkpoint into mattersim's Potential and evaluates it with
+    MatterSimCalculator. The checkpoint is the local weights (whose hash
+    atomforge has checked); with the tested profile, the pinned file,
+    downloaded and checked against its hash; with the latest profile, the
+    newest file, through mattersim's own download by name."""
 
     def __init__(self, spec: MatterSim, resolved_resources: ResolvedResources) -> None:
         super().__init__(spec, resolved_resources)
@@ -36,10 +39,16 @@ class MatterSimExecutor(ModelExecutor[MatterSim]):
         # The optimizer, scheduler and EMA state in the checkpoint are for
         # training; inference uses the model's own parameters either way.
         potential = Potential.from_checkpoint(
-            load_path=str(self._checkpoint(spec)),
+            load_path=self._load_path(spec),
             device=device,
             load_training_state=False,
         )
+        # mattersim loads with strict=False: check that every parameter came
+        # from the checkpoint.
+        path = self._loaded_file(spec)
+        state = torch.load(path, map_location="cpu", weights_only=True)["model"]
+        check_state_dict_keys(potential.model.state_dict(), state, str(path))
+        del state
         self._max_z = int(potential.model.model_args["max_z"])
         # direct_graph builds the graph from tensors in the calculator's dtype.
         # mattersim's default path builds it in float32 and casts afterwards,
@@ -53,10 +62,24 @@ class MatterSimExecutor(ModelExecutor[MatterSim]):
         )
 
     @staticmethod
-    def _checkpoint(spec: MatterSim) -> Path:
+    def _load_path(spec: MatterSim) -> str:
+        """What Potential.from_checkpoint loads: a file, or, with the latest
+        profile, the checkpoint's name, which mattersim downloads from the
+        repository's main branch on first use."""
+        if spec.weights is not None:
+            return str(spec.weights.path)
+        if spec.environment_profile == "latest":
+            return spec.model
+        checkpoint = CHECKPOINTS[spec.model]
+        return str(fetch_checkpoint(checkpoint.url, checkpoint.sha256))
+
+    @staticmethod
+    def _loaded_file(spec: MatterSim) -> Path:
         if spec.weights is not None:
             return spec.weights.path
         checkpoint = CHECKPOINTS[spec.model]
+        if spec.environment_profile == "latest":
+            return Path(MATTERSIM_DOWNLOAD_DIR).expanduser() / checkpoint.file_name
         return fetch_checkpoint(checkpoint.url, checkpoint.sha256)
 
     @contextmanager

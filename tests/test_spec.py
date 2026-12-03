@@ -6,6 +6,7 @@ from atomforge_core.resources.resource_models import ResolvedResources
 from pydantic import ValidationError
 
 from atomforge_mattersim import MatterSim
+from atomforge_mattersim.checkpoint import check_state_dict_keys
 from atomforge_mattersim.definitions import (
     CHECKPOINTS,
     ELEMENTS,
@@ -97,3 +98,36 @@ def test_every_declared_capability_has_a_translation():
 def test_undeclared_accelerator_is_rejected():
     with pytest.raises(ValueError, match="mps"):
         torch_device(ResolvedResources(accelerator="mps", precision="f32"))
+
+
+def test_variant_info_names_the_weights_of_each_profile():
+    tested = mattersim_variant_info(MatterSim(model="MatterSim-v1.0.0-5M"))
+    latest = mattersim_variant_info(
+        MatterSim(model="MatterSim-v1.0.0-5M", environment_profile="latest")
+    )
+    assert REPOSITORY_COMMIT in tested.checkpoint
+    assert CHECKPOINTS["MatterSim-v1.0.0-5M"].sha256 in tested.checkpoint
+    assert "/main/" in latest.checkpoint and "unpinned" in latest.checkpoint
+
+
+MODEL_KEYS = ["sbf.coef", "atom_embedding.weight", "final.bias"]
+
+
+def test_matching_checkpoint_keys_pass():
+    check_state_dict_keys(MODEL_KEYS, ["atom_embedding.weight", "final.bias"], "x")
+
+
+@pytest.mark.parametrize(
+    "checkpoint_keys",
+    [
+        # Saved from DistributedDataParallel: every key prefixed.
+        ["module.atom_embedding.weight", "module.final.bias"],
+        # A parameter missing.
+        ["atom_embedding.weight"],
+        # An extra parameter.
+        ["atom_embedding.weight", "final.bias", "extra.weight"],
+    ],
+)
+def test_mismatched_checkpoint_keys_are_refused(checkpoint_keys):
+    with pytest.raises(ValueError, match="does not match the MatterSim model"):
+        check_state_dict_keys(MODEL_KEYS, checkpoint_keys, "x")

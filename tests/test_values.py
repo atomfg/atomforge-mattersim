@@ -86,3 +86,27 @@ def test_f64_matches_mattersim_in_float64(atomforge_backend, model, structure):
     # And the absolute energy of mattersim's default calculator, at float32
     # tolerances.
     assert_close(result, values["default"][structure], F32)
+
+
+def float32_representable(values) -> bool:
+    array = np.asarray(values, dtype=np.float64)
+    return bool(np.all(array.astype(np.float32).astype(np.float64) == array))
+
+
+@pytest.mark.atomforge_runtime
+@pytest.mark.parametrize("model", list(CHECKPOINTS))
+def test_each_precision_computes_in_its_dtype(atomforge_backend, model):
+    """An f32 request computes in float32: mattersim returns float32 numbers,
+    which the plugin widens to float64 exactly, so every value is a float32
+    number. An f64 result has float64 digits beyond float32 (the chance that
+    a float64 energy and all 24 force components are float32 numbers by
+    accident is negligible). Unlike a comparison of values, this does not
+    depend on how far apart the two precisions' results happen to be.
+    (Stress is left out: mattersim scales it by ase.units.GPa in float64.)"""
+    spec = MatterSim(model=model)
+    f32 = single_point(atomforge_backend, spec, "Si-rattled", "f32")
+    f64 = single_point(atomforge_backend, spec, "Si-rattled", "f64")
+    assert float32_representable([f32.energy])
+    assert float32_representable(f32.forces)
+    assert not float32_representable([f64.energy])
+    assert not float32_representable(f64.forces)
