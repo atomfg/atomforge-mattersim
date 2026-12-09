@@ -3,7 +3,7 @@ name = "atomforge-mattersim"
 version = "0.1.0"
 description = "atomforge model plugin for the MatterSim v1 interatomic potentials."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 # Host-side dependencies only. mattersim, torch and the rest are in the
 # environment factory (environment.py), installed only in the worker.
 dependencies = [
