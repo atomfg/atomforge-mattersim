@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 # Host-side dependencies only. mattersim, torch and the rest are in the
 # environment factory (environment.py), installed only in the worker.
 dependencies = [
-    "atomforge-core>=0.1.0a1",
+    "atomforge-core>=0.2,<0.3",
 ]
 
 # One entry point per model. The target must be a ModelManifest.
@@ -16,7 +16,7 @@ mattersim = "atomforge_mattersim.manifest:mattersim_manifest"
 
 [dependency-groups]
 dev = [
-    "atomforge-testing[runtime,regression]>=0.1.0a1",
+    "atomforge-testing[runtime,regression]>=0.2,<0.3",
     "pytest>=9.0.3",
     # The cache's lock, for the host-side cache tests and the local weights
     # factory (the worker has it through torch).
@@ -36,7 +36,7 @@ filterwarnings = ["error::DeprecationWarning"]
 # Where atomforge comes from.
 # The atomforge checkout of the atomfg workspace, two levels up.
 [tool.uv.sources]
-atomforge = { path = "../../atomforge", editable = true }
+atomfg = { path = "../../atomforge", editable = true }
 atomforge_core = { path = "../../atomforge/packages/atomforge-core", editable = true }
 atomforge_runtime = { path = "../../atomforge/packages/atomforge-runtime", editable = true }
 atomforge_builtins = { path = "../../atomforge/packages/atomforge-builtins", editable = true }
