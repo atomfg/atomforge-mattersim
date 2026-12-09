@@ -3,12 +3,21 @@ name = "atomforge-mattersim"
 version = "0.1.0"
 description = "atomforge model plugin for the MatterSim v1 interatomic potentials."
 readme = "README.md"
+authors = [{ name = "the atomforge developers" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+# Installed beside atomforge on the host and in the worker environment
+# (Python 3.12 or 3.13, environment.py): allow every Python atomforge supports.
 requires-python = ">=3.11"
 # Host-side dependencies only. mattersim, torch and the rest are in the
 # environment factory (environment.py), installed only in the worker.
 dependencies = [
     "atomforge-core>=0.2,<0.3",
 ]
+
+[project.urls]
+Documentation = "https://atomfg.github.io/atomforge/"
+Source = "https://github.com/atomfg/atomforge-mattersim"
 
 # One entry point per model. The target must be a ModelManifest.
 [project.entry-points.'atomforge.model']
